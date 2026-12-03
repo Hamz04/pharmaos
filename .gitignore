@@ -11,5 +11,8 @@ app.db
 app.db-shm
 app.db-wal
 *.tsbuildinfo
+# Decoded binary media (restored from .b64 sources, see scripts/restore-assets.py)
+*.webp
+*.woff2
 .env
 .DS_Store

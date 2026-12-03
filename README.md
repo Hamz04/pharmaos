@@ -38,4 +38,10 @@ This codebase was built to run on the Muse artifact runtime, which provides the 
 
 ## Note on media assets
 
-The binary media assets (module-cover and hero `.webp` images, `Public Sans` `.woff2` fonts under `client/src/assets/`) are **not included in this snapshot** — the GitHub connector used for the initial push only handles UTF-8 text files. The code references them under `client/src/assets/`; add them there (or regenerate them) for the full visual experience. Without them the app still runs, but covers fall back to placeholders and fonts fall back to system fonts. The live application database (`app.db`) is intentionally excluded — it holds real user accounts and training records.
+The binary media assets (module-cover and hero `.webp` images, `Public Sans` `.woff2` fonts under `client/src/assets/`, and the app icon) are stored in this repo as base64-encoded `.b64` files, because the GitHub connector used for the initial push only handles UTF-8 text. After cloning, restore them with:
+
+```bash
+python3 scripts/restore-assets.py
+```
+
+That decodes every `.b64` file in place. The decoded binaries are git-ignored; the `.b64` files are the tracked source. If you add the real binary files to the repo directly later, delete the matching `.b64` file. The live application database (`app.db`) is intentionally excluded — it holds real user accounts and training records.
