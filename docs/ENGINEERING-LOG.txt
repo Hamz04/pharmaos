@@ -1,0 +1,391 @@
+================================================================================
+PharmaOS — ENGINEERING LOG & FEATURE DOCUMENTATION
+================================================================================
+Product : PharmaOS — training platform for pharmacy technical assistants
+          (assistants techniques en pharmacie, ATP) in Québec.
+Buyer   : the pharmacist owner (pharmacie owner-operator).
+Users   : the owner's team of pharmacy technical assistants.
+Market  : community pharmacies, Montréal / Québec. French-first UI with a
+          full English toggle.
+Status  : v1.0 — built 2026-12-02. This document describes what is actually
+          built and verified, and the lifecycle process around it.
+Location: docs/ENGINEERING-LOG.txt (kept in the project repo; update it with
+          every feature change — see §9 Maintenance).
+
+--------------------------------------------------------------------------------
+1. REQUIREMENTS
+--------------------------------------------------------------------------------
+1.1 Problem
+    Community pharmacies hire ATPs who must be operational fast: prescription
+    intake, pill counting, inventory, controlled-substance handling,
+    confidentiality, customer service. Training is usually ad hoc, on the
+    counter, with no record of who learned what. Owners have no visibility.
+
+1.2 Product requirements (from the product owner)
+    R1  Two roles with separate logins: pharmacist OWNER and pharmacy
+        ASSISTANT. Email + password; role chosen at signup.
+    R2  Assistants train inside the app: tutorials, quizzes, and a
+        pill-counting practice tool.
+    R3  Owners get a dashboard: per-assistant module completions, quiz
+        scores, pill-counting accuracy; owners can add/remove assistants.
+    R4  Québec/Montréal context: ATP scope of practice per the Ordre des
+        pharmaciens du Québec delegation framework, RAMQ/NAM vocabulary,
+        French-first interface.
+    R5  Quizzes must be realistic on-the-job scenarios, interactive
+        (spot-the-error documents, timed decisions, counting checks) —
+        not generic multiple-choice filler.
+    R6  A video training library: owners add videos (link, title,
+        description, related module); assistants watch them.
+    R7  Visually rich: illustrations, labelled diagrams, visual quiz
+        documents. Brand theme: lime green on white.
+    R8  Content depth: a full training program (6 modules, 24 lessons,
+        36 scenario questions, multi-level counting trainer), not a demo.
+    R9  Commercial quality bar: validation, error handling, no placeholder
+        screens, no dead controls.
+
+1.3 Non-goals (v1)
+    - No clinical decision support; the app trains technical tasks only and
+      consistently teaches escalation to the pharmacist.
+    - No real patient data anywhere in the app. All scenarios are fictional.
+    - No payments/billing in v1 (sales motion is direct, via the founder's
+      network); no multi-pharmacy chains/franchise rollups yet.
+
+1.4 Constraints
+    - Runs as a hosted web artifact (React client + typed server actions +
+      per-app SQLite database). Mobile-first: assistants use phones.
+    - Passwords never stored in plain text (see §4.3).
+
+--------------------------------------------------------------------------------
+2. ARCHITECTURE / DESIGN
+--------------------------------------------------------------------------------
+2.1 Stack
+    Client : React + TypeScript, TanStack Query, Tailwind CSS v4.
+             Files: client/src/{App,Auth,Assistant,Trainer,Videos,Visuals,
+             content,strings}.tsx/ts.
+    Server : Typed actions (one file, server/src/actions.ts) over Drizzle
+             ORM + SQLite (app.db). Schema in server/src/schema.ts;
+             migrations in drizzle/0001..0003.
+    Content: The curriculum is data, not code paths: client/src/content.ts
+             declares modules → lessons → quiz questions with typed visual
+             specs. UI renders any question from its spec.
+
+2.2 Data model (tables)
+    pharmacies      id, name, city, created_at
+    users           id, email (unique), name, password_hash, role
+                    ('owner'|'assistant'), pharmacy_id → pharmacies
+    sessions        token (PK), user_id, created_at, expires_at (30 days)
+    module_progress id, user_id, module_id, completed_at
+                    (unique index on user_id+module_id — idempotent completes)
+    quiz_attempts   id, user_id, quiz_id, score, total, passed, created_at
+    pill_sessions   id, user_id, target, counted, correct, seconds,
+                    created_at
+    videos          id, pharmacy_id, module_id (nullable), title,
+                    description, url, added_by → users, created_at
+
+2.3 Tenancy & authorization
+    Every user belongs to exactly one pharmacy. Every protected action
+    resolves the session token → user, then checks role:
+      - requireAssistant: training writes (completeModule, submitQuiz,
+        logPillSession) and getMyProgress.
+      - requireOwner: getTeamDashboard, addAssistant, removeAssistant,
+        addVideo, deleteVideo.
+      - requireUser (either role): me, listVideos.
+    Owner queries are always scoped by owner.pharmacyId — an owner can
+    never read or modify another pharmacy's team, videos, or records.
+    removeAssistant verifies the target is an assistant of the same
+    pharmacy, then batch-deletes that assistant's progress, attempts,
+    pill sessions, sessions, and the user row.
+
+2.4 Sessions
+    Opaque token = two UUIDs concatenated, stored server-side, 30-day
+    expiry, deleted on logout. Client keeps the token in localStorage and
+    restores the session on load via the `me` action; an invalid/expired
+    token is cleared and the user lands on a clean login.
+
+2.5 Grading integrity
+    Quiz answers are graded SERVER-side against QUIZ_KEYS in actions.ts.
+    The client holds the same keys only to render instant per-question
+    feedback. The recorded score (what the owner sees) always comes from
+    the server. Timed questions that expire submit -1, which the server
+    always grades wrong (schema: answers are ints in [-1, 3]).
+
+2.6 Internationalization
+    Full FR/EN string table (client/src/strings.ts) + all curriculum
+    content localized in content.ts. Language toggle persists in
+    localStorage. French is the default (Québec workplace).
+
+2.7 Design system
+    Lime green (#4d7c0f primary, #84cc16 bright) on white, Public Sans,
+    tabular numerals for counts/scores, semantic CSS tokens in theme.css
+    (--bg/--surface/--accent/…), ≥36px touch targets, visible focus rings,
+    16px input font (prevents iOS focus zoom). Illustrations: four custom
+    flat-style brand illustrations in client/src/assets/ (hero counter
+    scene, counting tray, reception, inventory/fridge) + drawn SVG motifs
+    for the controlled-substances (safe) and confidentiality (shield)
+    modules + JSX diagrams (counting-by-five, FEFO shelf, fridge zones).
+
+--------------------------------------------------------------------------------
+3. FEATURES — WHAT EACH ONE DOES AND HOW IT WORKS
+--------------------------------------------------------------------------------
+3.1 Authentication & roles
+    - Signup: name, email, password (≥6 chars), role picker.
+      * Owner path: also creates the pharmacy (name, city).
+      * Assistant path: picks their pharmacy from the live list of
+        registered pharmacies (listPharmacies action). If no pharmacy
+        exists yet, the UI says so plainly.
+    - Login: email + password; generic error message (does not reveal
+      whether the email exists). Password field has a show/hide toggle.
+    - Duplicate emails rejected at signup and at owner-add-assistant.
+    - Validation is shared: client inputs spread the server schema limits
+      (actionFields), so client and server can never disagree.
+
+3.2 Assistant home
+    - Greeting + overall progress bar (modules completed / 6).
+    - Pill-counting trainer (see 3.5) sits at the top: it is the hero
+      skill of the job.
+    - Personal stats card (sessions, exact counts, accuracy, last 8
+      sessions) once the assistant has practiced.
+    - Module list: cover image, duration, question count, completion
+      badge, best quiz score with pass state and attempt count.
+    - Loading, error (with retry), and empty states are all handled.
+
+3.3 Tutorial modules (6 modules × 4 lessons)
+    1. Accueil et saisie des ordonnances — two identifiers, data entry &
+       proofreading, ATP role limits, exhausted-refill workflow.
+    2. Décompte et conditionnement — counting by fives (with diagram),
+       hygiene/cross-contamination, labelling & final check, special
+       forms (liquids, creams, inhalers).
+    3. Inventaire et réception — receiving & cold chain (fridge diagram),
+       FEFO rotation & expiries (FEFO diagram), shortages/loans, recalls.
+    4. Substances contrôlées et registres — the register, double counts,
+       discrepancies/loss/theft, narcotic hand-over (ID & signature).
+    5. Confidentialité et sécurité — health-information confidentiality,
+       look-alike/sound-alike prevention, error reporting culture,
+       file-access rules (incl. DSQ).
+    6. Service à la clientèle et piluliers — hand-over protocol, pill
+       organizers (Dispill), wait-time & renewal communication,
+       difficult counter situations.
+    Reading a module and pressing "Marquer comme terminé" records the
+    completion (completeModule, idempotent). Content is grounded in the
+    Québec ATP role (Gouvernement du Québec ATP job description; OPQ
+    delegation framework).
+
+3.4 Scenario quizzes (6 per module, 36 total; pass mark 80%)
+    Question kinds (all written as real shift situations):
+      - spot  ("Trouvez l'erreur"): a rendered document — printed label
+        with a 10× strength error, receiving slip with a false count,
+        narcotics register with a wrong balance line, bag label for the
+        wrong same-name patient, pill organizer with a PRN medication in
+        the bedtime cell. The trainee taps the faulty row/cell; indices
+        map 1:1 to the graded options.
+      - timed ("Décision chronométrée", 20 s countdown): a patient
+        question that must be escalated, an interrupted count, a cold-
+        chain delivery during rush, a closing count that doesn't balance,
+        a spouse requesting confidential information. Expiry = wrong.
+      - count ("Décompte"): a rendered tray (35 tablets in groups of 5)
+        against a prescription for 30 — how many go back to stock?
+      - mcq: written case scenarios (same-name patients, illegible
+        sig, unrecorded allergy, mid-week dose change, FEFO shelving…).
+    Flow: one question at a time, scenario + visual first, instant
+    feedback with the explanation ("why"), progress bar, final score
+    screen with pass/fail and retake. Attempts are unlimited; the owner
+    sees best score, attempts, and pass state per quiz.
+
+3.5 Pill-counting trainer
+    - Simulated counting tray: a prescription card (medication + target
+      quantity from a bank of 10 common Québec community-pharmacy items)
+      and a tray over-poured like a real count (pool = target + extra).
+    - Interactions: tap tablets to count/un-count them, "+5" button that
+      marks the next five (builds the by-fives habit), restart, and
+      "Verser dans le flacon" to commit the count.
+    - Timer starts on the first tap. Result panel states exact / over /
+      under with the signed difference.
+    - Three difficulty levels: Débutant (targets ≤60, over-pour 0–8),
+      Intermédiaire (≤120, +5–25), Expert (up to 270, +10–40).
+    - Every poured round is logged server-side (logPillSession): target,
+      counted, correctness, seconds. Session streak + best streak shown
+      in the trainer; lifetime stats aggregate on the home screen and in
+      the owner dashboard.
+
+3.6 Video training library
+    - Shared per pharmacy: everyone on the team sees the same library.
+    - Owner adds a video: title, description, https link, optional
+      related module. Supported links: YouTube (watch / youtu.be /
+      shorts / embed), Vimeo, direct video files (.mp4/.webm/.mov);
+      anything else opens as an external link. Players load lazily on
+      tap (no third-party iframe until the user presses play).
+    - Filter chips: All / each module / General.
+    - Owner can delete a video (inline confirm). Assistants are
+      view-only. Empty states are written for both roles.
+    - Typical content owners add: a counting demonstration filmed at
+      their counter, service scenarios, house procedures.
+
+3.7 Owner dashboard
+    - Header stats: team size, average modules completed, average
+      pill-counting accuracy.
+    - Add-assistant form (name, email, password) creating the account
+      directly in the owner's pharmacy; success note shows the created
+      credentials line so the owner can hand them over.
+    - Per-assistant card: joined date, last activity, module progress
+      bar (n/6), quizzes passed (n/6), pill accuracy with session count,
+      expandable per-module detail (module done? best quiz score/pass),
+      and remove-assistant with inline confirm (cascades to records).
+    - Data is aggregated server-side per request (getTeamDashboard) —
+      the client renders exactly what the server computed.
+
+--------------------------------------------------------------------------------
+4. IMPLEMENTATION NOTES
+--------------------------------------------------------------------------------
+4.1 File map
+    server/src/schema.ts     Drizzle tables (see §2.2).
+    server/src/actions.ts    All actions + auth/session helpers + QUIZ_KEYS.
+    drizzle/0001_initial.sql Scaffold table (dropped in 0002).
+    drizzle/0002_*.sql       Core PharmaOS tables.
+    drizzle/0003_*.sql       Videos table.
+    client/src/content.ts    Curriculum data (modules, lessons, quizzes,
+                             trainer medication bank). ~1 600 lines of
+                             authored FR/EN content.
+    client/src/strings.ts    UI string table FR/EN.
+    client/src/Auth.tsx      Login/signup (role-aware forms).
+    client/src/Assistant.tsx Assistant home, module reader, quiz runner.
+    client/src/Trainer.tsx   Pill-counting trainer.
+    client/src/Videos.tsx    Video library + embed derivation.
+    client/src/Visuals.tsx   Quiz visual renderers (card/register/
+                             pilulier/tray/scene), lesson diagrams,
+                             cover motifs.
+    client/src/Owner.tsx     Owner dashboard.
+    client/src/App.tsx       Session restore, header, tab navigation
+                             (Formation/Équipe + Vidéos), language toggle.
+    client/src/theme.css     Brand tokens (lime on white), base styles.
+    client/src/assets/*.webp Four brand illustrations.
+
+4.2 Patterns
+    - Server data is rendered straight from TanStack Query; local state
+      holds only in-flight input (forms, quiz answers, tray state).
+    - Mutations surface errors next to the control that started them
+      (onError → inline message); queries have explicit error + retry UI.
+    - All request limits live in the zod schemas; form inputs spread
+      them via actionFields so limits exist exactly once.
+    - Quiz visuals are typed data (VisualSpec); the runner switches on
+      kind. Adding a question never requires new UI code unless it needs
+      a new visual type.
+
+4.3 Security notes
+    - Passwords: PBKDF2-SHA256, 100 000 iterations, per-user 16-byte
+      random salt (WebCrypto), stored as pbkdf2$salt$hash.
+    - Sessions: opaque random tokens, server-side rows, 30-day expiry,
+      deleted on logout and when the account is removed.
+    - Authorization is enforced in every action (role + pharmacy scope),
+      never only in the UI.
+    - Video URLs must start with https:// (schema refine); embeds use
+      youtube-nocookie / player.vimeo iframes with a strict referrer
+      policy; unknown links open externally with rel=noopener semantics.
+    - No patient data exists in the system by design; all curriculum
+      scenarios use fictional patients.
+
+4.4 Known limitations / deliberate trade-offs
+    - Assistants self-select their pharmacy at signup (no invite-email
+      system in v1); owners can also create accounts directly, which is
+      the recommended path.
+    - Video hosting is by link (YouTube/Vimeo/file URL); no in-app file
+      upload in v1.
+    - One pharmacy per owner account; no chain-level rollup yet.
+
+--------------------------------------------------------------------------------
+5. TESTING
+--------------------------------------------------------------------------------
+5.1 Build verification
+    - Full TypeScript build (strict, noUncheckedIndexedAccess) must pass:
+      client + server typecheck, client source validation (incl. the
+      FIELDS-spread rule), migrations applied to a fresh database.
+5.2 Action-level tests (run against the sandbox database via the action
+    API, sequentially — parallel invocations race the sandbox copy)
+    - signup (owner) → pharmacy + owner created, session issued. PASS
+    - addAssistant (owner) → assistant created in the same pharmacy. PASS
+    - login / me → session restores the right user + pharmacy. PASS
+    - completeModule → idempotent completion recorded. PASS
+    - submitQuiz → server grading: accueil key [2,1,0,2,0,1] → 6/6 PASS;
+      pill accuracy math (1 exact of 2 → 50%). PASS
+    - logPillSession → correctness + running accuracy returned. PASS
+    - getTeamDashboard → aggregates match the seeded activity
+      (1 module, quiz 5/5→6/6 best, pill accuracy 50%). PASS
+    - addVideo / listVideos → video stored per pharmacy with module tag.
+      PASS
+5.3 UI audit (automated browser audit, desktop + phone)
+    - Deterministic checks: console errors, broken images, horizontal
+      overflow at phone width, accessible names on all controls.
+    - Manual probe drives: signup → login (both roles), module reading,
+      one quiz of each kind (spot tap, timed, count, mcq), trainer round
+      at each level, owner add/remove assistant, video add/play/delete,
+      FR/EN toggle, logout/login session restore.
+5.4 Content tests
+    - Every quiz key in actions.ts was re-derived from content.ts
+      question by question (36/36) after the scenario rewrite; the
+      register spot question was arithmetic-checked line by line
+      (240 → 210 → 190 ≠ 195 → error isolated to one line).
+
+--------------------------------------------------------------------------------
+6. DEPLOYMENT
+--------------------------------------------------------------------------------
+    - Build: the platform build compiles the client bundle, typechecks
+      and bundles the server actions, and applies drizzle migrations in
+      order to app.db. A failed typecheck or migration blocks the release.
+    - Data: production data lives in the durable app.db bound to the
+      artifact; sandbox/test data never reaches it. The app ships with an
+      EMPTY database by design: the first real user is the first owner
+      who signs up and creates their pharmacy.
+    - Rollback: revert to the previous build; migrations are forward-only
+      and additive (new tables/columns), so a code rollback never needs a
+      data rollback for v1 changes.
+    - Release checklist: build green → action tests (§5.2) → UI audit
+      (§5.3) → this log updated (§9).
+
+--------------------------------------------------------------------------------
+7. MAINTENANCE
+--------------------------------------------------------------------------------
+    - Curriculum changes: edit content.ts AND QUIZ_KEYS in actions.ts
+      together; re-run §5.4. Never edit a quiz without touching both.
+    - New module: add to MODULE_IDS in both content.ts and actions.ts,
+      add lessons + 6 questions, a cover (illustration or motif), and
+      dashboard aggregates pick it up automatically (they iterate the
+      curriculum).
+    - Videos: no maintenance — owners manage their own libraries.
+    - Accounts: owners manage their teams in-app; there is no admin
+      console in v1. Password reset is owner-assisted for assistants
+      (owner deletes + recreates, or a future self-serve reset — see §8).
+    - Backups: the platform owns app.db durability; export before any
+      future destructive migration.
+
+--------------------------------------------------------------------------------
+8. ROADMAP (not built — recorded so nobody mistakes it for v1 scope)
+--------------------------------------------------------------------------------
+    - Self-serve password reset + email invitations for assistants.
+    - Direct video file upload (blob storage) in addition to links.
+    - Per-module certificates / printable completion reports for owners.
+    - Chain/franchise view across multiple pharmacies.
+    - More scenario packs (hospital ATP stream, sterile compounding
+      basics) and a larger rotating question bank per module.
+    - Reminder nudges for assistants who stall mid-program.
+
+--------------------------------------------------------------------------------
+9. CHANGELOG
+--------------------------------------------------------------------------------
+    2026-12-02  v1.0  Initial release.
+      - Auth with owner/assistant roles, pharmacy tenancy, sessions.
+      - 6 modules / 24 lessons / 36 scenario questions (spot, timed,
+        count, mcq), server-graded, 80% pass mark.
+      - Pill-counting trainer: 3 difficulty levels, streaks, server-
+        logged accuracy.
+      - Owner dashboard: team progress, quiz scores, counting accuracy,
+        add/remove assistants.
+      - Video library: per-pharmacy, module-tagged, YouTube/Vimeo/file
+        embeds, owner-managed.
+      - Lime-on-white brand theme; 4 custom illustrations; lesson
+        diagrams; FR/EN throughout.
+      - This engineering log created.
+    Rule: every future feature or fix lands with a dated entry here and,
+    when it changes behavior, updates to §§1–5 in the same commit.
+
+================================================================================
+END OF DOCUMENT
+================================================================================

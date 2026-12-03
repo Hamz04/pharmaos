@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796193049164,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796193049164,
+      "tag": "0002_pharmaos_core_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796193754243,
+      "tag": "0003_videos_library",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796194862275,
+      "tag": "0004_lesson_gates_and_quiz_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796196344813,
+      "tag": "0005_round3_auth_history_reviews_samples",
+      "breakpoints": true
+    }
+  ]
+}
